@@ -1,11 +1,16 @@
 volumes:
+  redis_storage:
   n8n_storage:
   postgres_storage:
   ollama_storage:
   webui_storage:
 
 x-n8n: &service-n8n
-  image: n8nio/n8n:latest
+#  image: n8nio/n8n:latest
+  build:
+    context: .
+    dockerfile: n8n/Dockerfile
+  image: n8n-with-proxy
   env_file:
     - .env
 
@@ -51,6 +56,14 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro # Mounted as read-only
     restart: unless-stopped
 
+  tinyproxy:
+    image: ajoergensen/tinyproxy:latest
+    container_name: tinyproxy
+    volumes:
+      - ./tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
+
   homepage:
     image: ghcr.io/gethomepage/homepage:latest
     container_name: homepage
@@ -64,6 +77,35 @@ services:
       - ./config:/app/config
       #- /var/run/docker.sock:/var/run/docker.sock:ro # optional, for docker integrations
     restart: unless-stopped
+    extra_hosts:
+      - pihole.mashb1t.local:192.168.178.34
+
+  redis:
+    image: redis:alpine
+    container_name: redis
+    hostname: redis
+    restart: unless-stopped
+    volumes:
+      - redis_storage:/data
+    healthcheck:
+      test: [ 'CMD-SHELL', 'redis-cli ping' ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+#  glances:
+#    container_name: glances
+#    image: nicolargo/glances:latest-full
+#    #pid: host
+#    #network_mode: host
+#    #privileged: true
+#    ports:
+#      - "61208:61208"
+#    volumes:
+#      - /var/run/docker.sock:/var/run/docker.sock:ro
+#      - /etc/os-release:/etc/os-release:ro
+#    environment:
+#      - "GLANCES_OPT=-w"
 
   postgres:
     image: postgres:16-alpine
@@ -95,6 +137,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
 
   n8n:
     <<: *service-n8n
@@ -103,14 +147,22 @@ services:
     restart: unless-stopped
     ports:
       - "5678:5678"
+    environment:
+#      - N8N_CUSTOM_EXTENSIONS=/data/custom-nodes
+      - HTTP_PROXY=http://tinyproxy:8888
+      - HTTPS_PROXY=http://tinyproxy:8888
+      - NO_PROXY=localhost,127.0.0.1
+      - GLOBAL_AGENT_HTTP_PROXY=http://tinyproxy:8888
+      - NODE_OPTIONS=--require global-agent/bootstrap
     volumes:
       - n8n_storage:/home/node/.n8n
       - ./n8n/backup:/backup
+#      - ./n8n/custom-nodes:/data/custom-nodes
       - ./n8n/shared:/data/shared
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:
-      postgres:
+      redis:
         condition: service_healthy
       n8n-import:
         condition: service_completed_successfully
